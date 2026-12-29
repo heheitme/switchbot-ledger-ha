@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 
 from .const import LOGGER, SWITCHBOT_MFR_ID
+from .correlation import UltraUnlockCorrelation, ultra_status
 from .lock_log import LockLogEntry, async_read_log, collapse
 
 # The lock bumps this advertisement byte on every event it records, including
@@ -59,6 +60,12 @@ class LockLogWatcher:
         self._listeners: list[Callable[[LockLogEntry], None]] = []
         self._read_lock = asyncio.Lock()
         self._last_timestamp = 0
+        self._seen_at_timestamp: set[str] = set()
+        self._correlation = (
+            UltraUnlockCorrelation()
+            if switchbot_entry.data.get("sensor_type") == "lock_ultra"
+            else None
+        )
         self.last_operation: LockLogEntry | None = None
         self._last_sequence: int | None = None
         self._last_state: bytes | None = None
@@ -119,6 +126,10 @@ class LockLogWatcher:
         data = service_info.manufacturer_data.get(SWITCHBOT_MFR_ID)
         if data is None or len(data) <= SEQUENCE_BYTE:
             return
+        if self._correlation is not None:
+            status = ultra_status(data)
+            if status is not None:
+                self._correlation.observe(status, self.hass.loop.time())
         sequence = data[SEQUENCE_BYTE]
         state = bytes(data[STATE_BYTES])
         if sequence == self._last_sequence and state == self._last_state:
@@ -198,7 +209,8 @@ class LockLogWatcher:
         async with self._read_lock:
             try:
                 entries = await async_read_log(
-                    self.device, since=self._last_timestamp, limit=limit
+                    self.device, since=self._last_timestamp, limit=limit,
+                    seen_at_since=self._seen_at_timestamp,
                 )
             except Exception:  # noqa: BLE001 - a BLE read must never kill the watcher
                 LOGGER.exception("%s: failed to read the lock log", self.title)
@@ -206,19 +218,32 @@ class LockLogWatcher:
             finally:
                 self._last_read_end = self.hass.loop.time()
 
-            if not entries:
-                return False
-            self._last_timestamp = max(entry.timestamp for entry in entries)
-            if not (operations := collapse(entries)):
-                # Door-sensor records are new, but nothing to announce.
-                return True
-            # Kept even when not announcing, so the sensors show the last known
-            # operation straight after a restart instead of nothing.
-            self.last_operation = operations[-1]
-            if not announce:
-                return True
-            for entry in operations:
-                LOGGER.debug("%s: %s %s", self.title, entry.source, entry.action)
-                for listener in self._listeners:
-                    listener(entry)
-            return True
+            had_baseline = self._last_timestamp > 0
+            if entries:
+                latest = max(entry.timestamp for entry in entries)
+                if latest > self._last_timestamp:
+                    self._seen_at_timestamp.clear()
+                    self._last_timestamp = latest
+                self._seen_at_timestamp.update(
+                    entry.raw for entry in entries
+                    if entry.timestamp == self._last_timestamp
+                )
+            operations = collapse(entries)
+            if announce and self._correlation is not None:
+                now = self.hass.loop.time()
+                self._correlation.ingest(entries if had_baseline else [], now)
+                operations = [
+                    entry for entry in operations
+                    if self._correlation.accept_native(entry)
+                ]
+                if confirmed := self._correlation.confirmed_unlock(now):
+                    LOGGER.debug("%s: confirmed keypad credential unlock", self.title)
+                    operations.append(confirmed)
+            if operations:
+                self.last_operation = operations[-1]
+                if announce:
+                    for entry in operations:
+                        LOGGER.debug("%s: %s %s", self.title, entry.source, entry.action)
+                        for listener in self._listeners:
+                            listener(entry)
+            return bool(entries or operations)

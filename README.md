@@ -109,3 +109,19 @@ MIT
 
 [hacs]: https://github.com/hacs/integration
 [hacs-badge]: https://img.shields.io/badge/HACS-Custom-41BDF5.svg
+
+
+### Lock Ultra verification-only firmware
+
+For a Lock Ultra that records keypad verification without a completion record,
+Ledger can infer an unlock when a fresh, recognized verification coincides
+with an observed BLE transition to unlocked. This preserves the credential
+type and slot. Existing completion records remain preferred. The fallback
+is conservative and may omit events when evidence is missing or ambiguous;
+it is not suitable as the sole evidence for security-critical automations.
+
+Run the synthetic regression tests with:
+
+```sh
+python -m unittest discover -s tests -v
+```

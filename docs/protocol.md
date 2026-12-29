@@ -36,9 +36,23 @@ TS(4, big-endian, UTC) | 00 | phase | device | result | keypad | type | slot | f
 | `2` | credential verified |
 | `3` | door sensor |
 
-**Phases 2 and 1 are the same operation recorded twice**, roughly four seconds
+**On the originally tested firmware, phases 2 and 1 are the same operation recorded twice**, roughly four seconds
 apart, with identical device and payload. Treating them as separate events
-double-counts every keypad unlock. Only phase 1 should be announced.
+double-counts every keypad unlock. Phase 1 remains the preferred completion record.
+
+On another Lock Ultra firmware version (2.1), successful keypad unlocks were
+observed to produce only phase 2 records, with result `0x00`, a known
+credential type and flag `0x01`. Both PIN and fingerprint records exhibited
+this pattern. The flag alone is insufficient to prove the motor completed.
+For this format on Lock Ultra, Ledger correlates a newly read verification
+with a recent BLE motor-state transition from locked or unlocking to unlocked.
+It uses a 15-second receipt-time window because the lock's clock may drift.
+Ambiguous credentials, a blocked motor, stale records and initial unlocked
+state do not result in an inferred unlock. Native completion records take
+precedence when present. A matching delayed native completion is deduplicated
+within the same unlock cycle. This is a best-effort inference; closely spaced
+unrelated operations may be ambiguous, and firmware with a different format
+may require further testing.
 
 ### device — byte 6
 
@@ -64,7 +78,7 @@ On phase 3 this byte is the door state instead: `0x80` opened, `0x00` closed.
 | `keypad` | identifies which keypad reported the credential; zero on non-keypad records |
 | `type` | `0x01` PIN, `0x02` NFC, `0x03` fingerprint, `0x00` none |
 | `slot` | credential index, matching the order credentials were added in the app |
-| `flag` | `0x01` on PIN records, `0x00` otherwise — meaning unknown |
+| `flag` | `0x01` on PIN records and observed Ultra fingerprint verification records — meaning not independently established |
 
 ## What the log does not contain
 
