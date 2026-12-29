@@ -145,28 +145,53 @@ async def async_read_log(
     integration; reusing it avoids opening a second BLE connection to a lock
     that is already connected.
     """
+    LOGGER.debug("LEDGER_TRACE read_start since=%s limit=%s", since, limit)
     result = await device._send_command(CMD_SET_CURSOR + (0).to_bytes(4, "big").hex())  # noqa: SLF001
     if not device._check_command_result(result, 0, RESULT_OK):  # noqa: SLF001
-        LOGGER.debug("Lock refused the log cursor command")
+        LOGGER.debug("LEDGER_TRACE read_stop reason=cursor_refused")
         return []
 
     entries: list[LockLogEntry] = []
-    for _ in range(limit):
+    for index in range(limit):
         result = await device._send_command(CMD_READ_ENTRY)  # noqa: SLF001
         if not device._check_command_result(result, 0, RESULT_OK):  # noqa: SLF001
+            LOGGER.debug("LEDGER_TRACE read_stop reason=command_refused index=%s", index)
             break
-        entry = parse_entry(result[1:])
+        body = result[1:]
+        entry = parse_entry(body)
         if entry is None:
+            LOGGER.debug(
+                "LEDGER_TRACE read_stop reason=empty_or_malformed index=%s length=%s",
+                index, len(body),
+            )
             break
+        # Only known protocol fields: never print entire records, BLE packets
+        # or authentication data. Include records before the watermark check.
+        LOGGER.debug(
+            "LEDGER_TRACE record index=%s timestamp=%s since=%s length=%s "
+            "phase=%s source=%s device=0x%02x result=0x%02x "
+            "credential=%s credential_code=0x%02x slot=%s flag=0x%02x "
+            "keypad_present=%s action=%s verification=%s completion=%s",
+            index, entry.timestamp, since, len(body), entry.phase, entry.source,
+            body[6], body[7], entry.credential, body[9], entry.slot, body[11],
+            entry.keypad_id is not None, entry.action, entry.is_ultra_verification,
+            entry.is_operation,
+        )
         if entry.timestamp < since:
+            LOGGER.debug("LEDGER_TRACE read_stop reason=older_than_watermark index=%s", index)
             break
         if entry.timestamp == since:
             if seen_at_since is None:
+                LOGGER.debug("LEDGER_TRACE read_stop reason=at_watermark index=%s", index)
                 break
             if entry.raw in seen_at_since:
+                LOGGER.debug("LEDGER_TRACE read_skip reason=already_seen index=%s", index)
                 continue
         entries.append(entry)
+    else:
+        LOGGER.debug("LEDGER_TRACE read_stop reason=limit_reached limit=%s", limit)
 
+    LOGGER.debug("LEDGER_TRACE read_complete accepted=%s", len(entries))
     return entries
 
 
@@ -181,6 +206,10 @@ def collapse(entries: list[LockLogEntry], window: int = 5) -> list[LockLogEntry]
     kept: list[LockLogEntry] = []
     for entry in sorted(entries, key=lambda e: e.timestamp):
         if not entry.is_operation:
+            LOGGER.debug(
+                "LEDGER_TRACE collapse_skip reason=non_completion timestamp=%s phase=%s",
+                entry.timestamp, entry.phase,
+            )
             continue
         if any(
             prev.source == entry.source
@@ -188,6 +217,10 @@ def collapse(entries: list[LockLogEntry], window: int = 5) -> list[LockLogEntry]
             and entry.timestamp - prev.timestamp <= window
             for prev in kept
         ):
+            LOGGER.debug(
+                "LEDGER_TRACE collapse_skip reason=duplicate timestamp=%s action=%s",
+                entry.timestamp, entry.action,
+            )
             continue
         kept.append(entry)
     return kept

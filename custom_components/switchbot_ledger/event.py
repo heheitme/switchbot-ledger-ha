@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import RuntimeData, SwitchbotLedgerConfigEntry
-from .const import EVENT_LOCK, EVENT_UNLOCK
+from .const import EVENT_LOCK, EVENT_UNLOCK, LOGGER
 from .lock_log import LockLogEntry
 
 PARALLEL_UPDATES = 0
@@ -44,6 +44,14 @@ class LockOperationEvent(EventEntity):
     def _async_handle(self, entry: LockLogEntry) -> None:
         """Publish one operation."""
         if entry.action not in self._attr_event_types:
+            LOGGER.debug(
+                "LEDGER_TRACE event_skip reason=unsupported_action action=%s",
+                entry.action,
+            )
             return
         self._trigger_event(entry.action, entry.as_event_data())
         self.async_write_ha_state()
+        LOGGER.debug(
+            "LEDGER_TRACE event_written action=%s credential=%s slot=%s timestamp=%s",
+            entry.action, entry.credential, entry.slot, entry.timestamp,
+        )

@@ -131,6 +131,25 @@ class CorrelationTests(unittest.TestCase):
         self.assertEqual(log.collapse([locked, unlocked, entry()]),
                          [locked, unlocked])
 
+    def test_trace_reports_rejected_verification(self):
+        self.tracker.observe(correlation.UNLOCKED, 1)
+        with self.assertLogs(log.LOGGER, level="DEBUG") as captured:
+            self.tracker.ingest([entry(flag=0, credential=3)], 2)
+            self.assertIsNone(self.tracker.confirmed_unlock(2))
+        trace = "\n".join(captured.output)
+        self.assertIn("reason=unrecognized_verification", trace)
+        self.assertIn("reason=no_unique_candidate", trace)
+
+    def test_trace_reports_ambiguity_and_timeout(self):
+        self.tracker.observe(correlation.UNLOCKED, 1)
+        with self.assertLogs(log.LOGGER, level="DEBUG") as captured:
+            self.tracker.ingest([entry(), entry(slot=6)], 2)
+            self.assertIsNone(self.tracker.confirmed_unlock(2))
+            self.assertIsNone(self.tracker.confirmed_unlock(20))
+        trace = "\n".join(captured.output)
+        self.assertIn("reason=ambiguous", trace)
+        self.assertIn("reason=confirmation_timeout", trace)
+
     def test_ultra_advertisement_status(self):
         for status in range(6):
             data = bytes(7) + bytes([0x82 | (status << 3)]) + bytes(4)
@@ -161,6 +180,22 @@ class LogReadingTests(unittest.IsolatedAsyncioTestCase):
             device, since=100, seen_at_since={verified.raw}
         )
         self.assertEqual(records, [completed])
+
+
+    async def test_trace_reports_record_before_watermark_without_raw_bytes(self):
+        synthetic = record(timestamp=99, credential=3, flag=0)
+        # Unknown trailing bytes must never be logged as raw data.
+        synthetic = synthetic[:-2] + bytes.fromhex("cafe")
+        with self.assertLogs(log.LOGGER, level="DEBUG") as captured:
+            entries = await log.async_read_log(FakeDevice([synthetic]), since=100)
+        self.assertEqual(entries, [])
+        trace = "\n".join(captured.output)
+        self.assertIn("credential=fingerprint", trace)
+        self.assertIn("flag=0x00", trace)
+        self.assertIn("verification=False", trace)
+        self.assertIn("reason=older_than_watermark", trace)
+        self.assertNotIn(synthetic.hex(), trace)
+        self.assertNotIn("cafe", trace)
 
 
 class WatcherTests(unittest.IsolatedAsyncioTestCase):

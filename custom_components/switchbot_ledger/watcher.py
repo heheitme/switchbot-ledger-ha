@@ -130,6 +130,8 @@ class LockLogWatcher:
             status = ultra_status(data)
             if status is not None:
                 self._correlation.observe(status, self.hass.loop.time())
+            else:
+                LOGGER.debug("LEDGER_TRACE advertisement_skip reason=short_motor_status length=%s", len(data))
         sequence = data[SEQUENCE_BYTE]
         state = bytes(data[STATE_BYTES])
         if sequence == self._last_sequence and state == self._last_state:
@@ -139,12 +141,18 @@ class LockLogWatcher:
         self._last_sequence = sequence
         self._last_state = state
         if first_seen:
+            LOGGER.debug("LEDGER_TRACE advertisement_baseline sequence=%s", sequence)
             return
         if not state_moved and self._is_echo():
+            LOGGER.debug("LEDGER_TRACE advertisement_skip reason=ble_echo sequence=%s", sequence)
             LOGGER.debug("%s: counter moved under our own BLE traffic", self.title)
             return
         # A real move during a hunt is never dropped: it wakes the running hunt
         # out of its back-off, which starts over with a fresh deadline.
+        LOGGER.debug(
+            "LEDGER_TRACE advertisement_activity sequence=%s state_changed=%s",
+            sequence, state_moved,
+        )
         self._pending = True
         self._wake.set()
         if self._hunt is None or self._hunt.done():
@@ -176,6 +184,7 @@ class LockLogWatcher:
             deadline = self.hass.loop.time() + READ_TIMEOUT
             attempt = 0
             found = False
+            LOGGER.debug("LEDGER_TRACE hunt_start timeout=%s", READ_TIMEOUT)
             while not self._pending:
                 if await self._async_read():
                     found = True
@@ -184,13 +193,16 @@ class LockLogWatcher:
                     wait = DRAIN_DELAY
                 elif found:
                     # Nothing left behind the record we just took.
+                    LOGGER.debug("LEDGER_TRACE hunt_stop reason=drained")
                     break
                 else:
                     wait = RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)]
                     attempt += 1
                 remaining = deadline - self.hass.loop.time()
                 if remaining <= 0:
+                    LOGGER.debug("LEDGER_TRACE hunt_stop reason=timeout found=%s", found)
                     break
+                LOGGER.debug("LEDGER_TRACE hunt_wait seconds=%.2f", min(wait, remaining))
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._wake.wait(), min(wait, remaining))
             if not found and not self._pending:
@@ -228,6 +240,10 @@ class LockLogWatcher:
                     entry.raw for entry in entries
                     if entry.timestamp == self._last_timestamp
                 )
+            LOGGER.debug(
+                "LEDGER_TRACE watcher_read entries=%s watermark=%s baseline=%s announce=%s",
+                len(entries), self._last_timestamp, had_baseline, announce,
+            )
             operations = collapse(entries)
             if announce and self._correlation is not None:
                 now = self.hass.loop.time()
@@ -243,6 +259,10 @@ class LockLogWatcher:
                 self.last_operation = operations[-1]
                 if announce:
                     for entry in operations:
+                        LOGGER.debug(
+                            "LEDGER_TRACE publish action=%s source=%s credential=%s slot=%s timestamp=%s",
+                            entry.action, entry.source, entry.credential, entry.slot, entry.timestamp,
+                        )
                         LOGGER.debug("%s: %s %s", self.title, entry.source, entry.action)
                         for listener in self._listeners:
                             listener(entry)
