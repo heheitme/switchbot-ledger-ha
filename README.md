@@ -125,3 +125,26 @@ Run the synthetic regression tests with:
 ```sh
 python -m unittest discover -s tests -v
 ```
+
+### Troubleshooting missing unlock events
+
+Enable debug logging only for `custom_components.switchbot_ledger`. The
+`LEDGER_TRACE` messages show the motor state, history cursor and decoded
+record fields, candidate selection, correlation outcome and event publication.
+They are intended for comparing successful and missing operations without
+logging raw BLE packets, command responses or authentication material.
+Credential types, slot indexes and timestamps are still private access
+history; review logs before sharing them.
+
+In Developer tools → Actions, run:
+
+```yaml
+action: logger.set_level
+data:
+  custom_components.switchbot_ledger: debug
+```
+
+Lock the door, wait for the lock event, then unlock with one credential.
+Leave the door unlocked for at least 30 seconds and repeat with a known
+working credential. Filter the Home Assistant logs for `LEDGER_TRACE`.
+Restore the usual logging level afterward.
