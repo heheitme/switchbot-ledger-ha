@@ -53,6 +53,61 @@ class CorrelationTests(unittest.TestCase):
         self.assertEqual((event.credential, event.slot, event.keypad_id),
                          ("fingerprint", 5, 7))
 
+    def test_fingerprint_zero_flag_before_motor_finishes(self):
+        candidate = entry(credential=3, flag=0)
+        self.assertEqual(candidate.action, "verified")
+        self.assertTrue(candidate.is_ultra_verification)
+        self.assertFalse(candidate.is_operation)
+        self.assertEqual(log.collapse([candidate]), [])
+        self.tracker.observe(correlation.UNLOCKING, 1)
+        self.tracker.ingest([candidate], 2)
+        self.assertIsNone(self.tracker.confirmed_unlock(2))
+        self.tracker.observe(correlation.UNLOCKED, 3)
+        event = self.tracker.confirmed_unlock(3)
+        self.assertEqual(event.action, "unlock")
+        self.assertEqual((event.credential, event.slot), ("fingerprint", 4))
+        self.assertIsNone(self.tracker.confirmed_unlock(4))
+
+    def test_fingerprint_zero_flag_after_motor_finishes(self):
+        self.tracker.observe(correlation.UNLOCKED, 1)
+        candidate = entry(credential=3, flag=0)
+        self.tracker.ingest([candidate], 3)
+        event = self.tracker.confirmed_unlock(3)
+        self.assertEqual(event.as_event_data(), candidate.as_event_data())
+        self.assertEqual(event.action, "unlock")
+
+    def test_fingerprint_zero_flag_without_physical_transition(self):
+        self.tracker.ingest([entry(credential=3, flag=0)], 2)
+        self.assertIsNone(self.tracker.confirmed_unlock(2))
+
+    def test_fingerprint_mixed_flags_ambiguous(self):
+        self.tracker.observe(correlation.UNLOCKED, 1)
+        self.tracker.ingest([entry(credential=3, flag=0),
+                             entry(credential=3, flag=1, slot=6)], 2)
+        self.assertIsNone(self.tracker.confirmed_unlock(2))
+
+    def test_verification_flag_scope(self):
+        for credential, flag, recognized in [
+            (1, 0, False), (1, 1, True),
+            (2, 0, False), (2, 1, True),
+            (3, 0, True), (3, 1, True), (3, 2, False),
+            (3, 255, False), (8, 0, False), (8, 1, False),
+        ]:
+            with self.subTest(credential=credential, flag=flag):
+                candidate = entry(credential=credential, flag=flag)
+                self.assertEqual(candidate.is_ultra_verification, recognized)
+                self.assertEqual(candidate.action == "verified", recognized)
+
+    def test_zero_flag_other_invalid_fields_not_promoted(self):
+        self.tracker.observe(correlation.UNLOCKED, 1)
+        for fields in [{"source": 0}, {"result": 0x40},
+                       {"keypad": 0}, {"phase": 3}]:
+            with self.subTest(fields=fields):
+                candidate = entry(credential=3, flag=0, **fields)
+                self.assertFalse(candidate.is_ultra_verification)
+                self.tracker.ingest([candidate], 2)
+        self.assertIsNone(self.tracker.confirmed_unlock(2))
+
     def test_jam_and_unrelated_later_unlock(self):
         self.tracker.observe(correlation.UNLOCKING, 1)
         self.tracker.ingest([entry()], 2)
@@ -134,7 +189,7 @@ class CorrelationTests(unittest.TestCase):
     def test_trace_reports_rejected_verification(self):
         self.tracker.observe(correlation.UNLOCKED, 1)
         with self.assertLogs(log.LOGGER, level="DEBUG") as captured:
-            self.tracker.ingest([entry(flag=0, credential=3)], 2)
+            self.tracker.ingest([entry(flag=2, credential=3)], 2)
             self.assertIsNone(self.tracker.confirmed_unlock(2))
         trace = "\n".join(captured.output)
         self.assertIn("reason=unrecognized_verification", trace)
@@ -192,7 +247,7 @@ class LogReadingTests(unittest.IsolatedAsyncioTestCase):
         trace = "\n".join(captured.output)
         self.assertIn("credential=fingerprint", trace)
         self.assertIn("flag=0x00", trace)
-        self.assertIn("verification=False", trace)
+        self.assertIn("verification=True", trace)
         self.assertIn("reason=older_than_watermark", trace)
         self.assertNotIn(synthetic.hex(), trace)
         self.assertNotIn("cafe", trace)
@@ -200,6 +255,11 @@ class LogReadingTests(unittest.IsolatedAsyncioTestCase):
 
 class WatcherTests(unittest.IsolatedAsyncioTestCase):
     async def test_verification_then_unlocked_emits_from_watcher(self):
+        for credential, flag in [(1, 1), (3, 0), (3, 1)]:
+            with self.subTest(credential=credential, flag=flag):
+                await self._check_watcher(credential, flag)
+
+    async def _check_watcher(self, credential, flag):
         # Minimal HA import stubs; the watcher itself runs with its real
         # async reader, timestamp watermark and event fan-out.
         from types import SimpleNamespace
@@ -231,18 +291,23 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
         now = watcher.hass.loop.time()
         tracker.observe(correlation.LOCKED, now)
         tracker.observe(correlation.UNLOCKING, now + 0.01)
-        device.records = iter([record(), record(timestamp=90, phase=1,
-                                                 credential=0, flag=0)])
+        device.records = iter([
+            record(credential=credential, flag=flag),
+            record(timestamp=90, phase=1, credential=0, flag=0),
+        ])
         self.assertTrue(await watcher._async_read())
         self.assertEqual(events, [])
         tracker.observe(correlation.UNLOCKED, watcher.hass.loop.time())
-        device.records = iter([record(), record(timestamp=90, phase=1,
-                                                 credential=0, flag=0)])
+        device.records = iter([
+            record(credential=credential, flag=flag),
+            record(timestamp=90, phase=1, credential=0, flag=0),
+        ])
         self.assertTrue(await watcher._async_read())
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].action, "unlock")
         self.assertEqual(events[0].slot, 4)
-        device.records = iter([record()])
+        self.assertEqual(events[0].credential, log.CREDENTIALS[credential])
+        device.records = iter([record(credential=credential, flag=flag)])
         self.assertFalse(await watcher._async_read())
         self.assertEqual(len(events), 1)
 

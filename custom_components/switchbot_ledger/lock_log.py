@@ -49,6 +49,16 @@ CREDENTIALS = {
 RECORD_LEN = 14
 
 
+def _is_verification_flag(credential_code: int, flag: int) -> bool:
+    """Recognize only observed credential flag combinations.
+
+    Ultra fingerprint verifications can carry either 0x00 or 0x01. The
+    flag's meaning is unknown; neither value alone confirms an unlock.
+    Other credential types retain the existing 0x01 requirement.
+    """
+    return flag == 0x01 or (credential_code == 0x03 and flag == 0x00)
+
+
 @dataclass(frozen=True, kw_only=True)
 class LockLogEntry:
     """One decoded record from the lock's log."""
@@ -79,7 +89,7 @@ class LockLogEntry:
             and self.keypad_id is not None
             and len(body) >= RECORD_LEN
             and body[7] == 0x00
-            and body[11] == 0x01
+            and _is_verification_flag(body[9], body[11])
         )
 
     def as_event_data(self) -> dict[str, Any]:
@@ -110,7 +120,7 @@ def parse_entry(body: bytes) -> LockLogEntry | None:
         source = SOURCES.get(device, f"unknown_0x{device:02x}")
         if (phase == PHASE_VERIFIED and device == 0x0F
                 and result == 0x00 and body[9] in CREDENTIALS
-                and body[11] == 0x01):
+                and _is_verification_flag(body[9], body[11])):
             action = "verified"
         else:
             action = EVENT_UNLOCK if result == 0x40 else EVENT_LOCK
