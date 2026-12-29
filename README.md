@@ -116,7 +116,9 @@ MIT
 For a Lock Ultra that records keypad verification without a completion record,
 Ledger can infer an unlock when a fresh, recognized verification coincides
 with an observed BLE transition to unlocked. This preserves the credential
-type and slot. Existing completion records remain preferred. The fallback
+type and slot. Fingerprint verification records with flags `0x00` and
+`0x01` are both recognized, but neither flag alone confirms an unlock.
+Existing completion records remain preferred. The fallback
 is conservative and may omit events when evidence is missing or ambiguous;
 it is not suitable as the sole evidence for security-critical automations.
 
@@ -128,7 +130,10 @@ python -m unittest discover -s tests -v
 
 ### Troubleshooting missing unlock events
 
-Enable debug logging only for `custom_components.switchbot_ledger`. The
+Diagnostic logging uses the standard Home Assistant DEBUG level and is
+inactive at normal INFO/WARNING levels. It adds no separate log file or BLE
+traffic. To troubleshoot, enable debug logging only for
+`custom_components.switchbot_ledger`. The
 `LEDGER_TRACE` messages show the motor state, history cursor and decoded
 record fields, candidate selection, correlation outcome and event publication.
 They are intended for comparing successful and missing operations without
@@ -147,4 +152,23 @@ data:
 Lock the door, wait for the lock event, then unlock with one credential.
 Leave the door unlocked for at least 30 seconds and repeat with a known
 working credential. Filter the Home Assistant logs for `LEDGER_TRACE`.
-Restore the usual logging level afterward.
+For Home Assistant Container, for example (replace the container name if
+needed):
+
+```sh
+docker logs -f --since 1m homeassistant 2>&1 | grep --line-buffered -F LEDGER_TRACE
+```
+
+Stop the capture with Ctrl+C, then restore the usual logging level in
+Developer tools → Actions (use your previous level if different):
+
+```yaml
+action: logger.set_level
+data:
+  custom_components.switchbot_ledger: warning
+```
+
+Stopping the log capture does not disable debug logging. Debug logging can
+increase log storage usage while enabled; configure Docker log rotation if
+using Home Assistant Container. Review diagnostic output before sharing it,
+and do not publish personal credential mappings or access history.
