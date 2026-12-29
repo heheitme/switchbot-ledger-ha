@@ -67,6 +67,21 @@ class LockLogEntry:
         """Return True for a completed lock/unlock, the only thing we announce."""
         return self.phase == PHASE_COMPLETED
 
+    @property
+    def is_ultra_verification(self) -> bool:
+        """Recognize the observed Ultra verification-only record format."""
+        body = bytes.fromhex(self.raw)
+        return (
+            self.phase == PHASE_VERIFIED
+            and self.source == "keypad"
+            and self.credential in CREDENTIALS.values()
+            and self.slot is not None
+            and self.keypad_id is not None
+            and len(body) >= RECORD_LEN
+            and body[7] == 0x00
+            and body[11] == 0x01
+        )
+
     def as_event_data(self) -> dict[str, Any]:
         """Return the attributes published alongside the fired event."""
         return {
@@ -93,7 +108,12 @@ def parse_entry(body: bytes) -> LockLogEntry | None:
         action = "opened" if device & 0x80 else "closed"
     else:
         source = SOURCES.get(device, f"unknown_0x{device:02x}")
-        action = EVENT_UNLOCK if result == 0x40 else EVENT_LOCK
+        if (phase == PHASE_VERIFIED and device == 0x0F
+                and result == 0x00 and body[9] in CREDENTIALS
+                and body[11] == 0x01):
+            action = "verified"
+        else:
+            action = EVENT_UNLOCK if result == 0x40 else EVENT_LOCK
 
     keypad_id = body[8] or None
     cred_code = body[9]
@@ -115,7 +135,10 @@ def parse_entry(body: bytes) -> LockLogEntry | None:
     )
 
 
-async def async_read_log(device: Any, since: int = 0, limit: int = 20) -> list[LockLogEntry]:
+async def async_read_log(
+    device: Any, since: int = 0, limit: int = 20,
+    seen_at_since: set[str] | None = None,
+) -> list[LockLogEntry]:
     """Read up to ``limit`` records, newest first, stopping at ``since``.
 
     ``device`` is the live ``SwitchbotLock`` owned by the core switchbot
@@ -124,7 +147,7 @@ async def async_read_log(device: Any, since: int = 0, limit: int = 20) -> list[L
     """
     result = await device._send_command(CMD_SET_CURSOR + (0).to_bytes(4, "big").hex())  # noqa: SLF001
     if not device._check_command_result(result, 0, RESULT_OK):  # noqa: SLF001
-        LOGGER.debug("Lock refused the log cursor command: %s", result)
+        LOGGER.debug("Lock refused the log cursor command")
         return []
 
     entries: list[LockLogEntry] = []
@@ -135,8 +158,13 @@ async def async_read_log(device: Any, since: int = 0, limit: int = 20) -> list[L
         entry = parse_entry(result[1:])
         if entry is None:
             break
-        if entry.timestamp <= since:
+        if entry.timestamp < since:
             break
+        if entry.timestamp == since:
+            if seen_at_since is None:
+                break
+            if entry.raw in seen_at_since:
+                continue
         entries.append(entry)
 
     return entries
